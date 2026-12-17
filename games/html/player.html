@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Game</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: sans-serif; color: #ccc; }
+  #game, #game canvas { width: 100%; height: 100%; display: block; }
+  #status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+            justify-content: center; gap: 12px; pointer-events: none; text-align: center; padding: 20px; }
+  #bar { width: 240px; height: 6px; background: #333; border-radius: 3px; overflow: hidden; display: none; }
+  #fill { width: 0; height: 100%; background: #6cf; }
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="status"><div id="msg">Loading…</div><div id="bar"><div id="fill"></div></div></div>
+
+<script>
+/*
+  Usage:   player.html?game=riddleschool
+           player.html?game=mygodotgame&type=godot     (optional override)
+
+  Expected repo layout (Conor-Wright/kilroy-club-games, branch main):
+    games/data/<name>.swf          -> Flash  (Ruffle)
+    games/data/<name>/ ...         -> Unity WebGL build (has *.loader.js, *.data, *.framework.js, *.wasm)
+                                      or Godot web export (has *.pck, *.js, *.wasm)
+*/
+const REPO = "Conor-Wright/kilroy-club-games", BRANCH = "main";
+const CDN  = `https://cdn.jsdelivr.net/gh/${REPO}@${BRANCH}/`;
+const LIST = `https://data.jsdelivr.com/v1/packages/gh/${REPO}@${BRANCH}?structure=flat`;
+
+const params = new URLSearchParams(location.search);
+const name = (params.get("game") || "").replace(/[^\w\-.]/g, "");
+const forced = (params.get("type") || "").toLowerCase();
+
+const $ = id => document.getElementById(id);
+const say = t => { $("msg").textContent = t; };
+const fail = t => { say("Error: " + t); $("bar").style.display = "none"; console.error(t); };
+const progress = p => { $("bar").style.display = "block"; $("fill").style.width = Math.round(p * 100) + "%"; };
+const done = () => { $("status").style.display = "none"; };
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error("Could not load " + src));
+    document.head.appendChild(s);
+  });
+}
+
+// Work out what kind of game this is
+async function detect() {
+  let files = [];
+  try {
+    const r = await fetch(LIST);
+    files = (await r.json()).files.map(f => f.name);   // e.g. "/games/data/x.swf"
+  } catch (e) { console.warn("jsDelivr listing failed", e); }
+
+  const swf = `/games/data/${name}.swf`;
+  const dir = `/games/data/${name}/`;
+  const inDir = files.filter(f => f.startsWith(dir));
+
+  if (files.length) {
+    if (inDir.some(f => f.endsWith(".loader.js"))) return { type: "unity", dir, inDir };
+    if (inDir.some(f => f.endsWith(".pck")))        return { type: "godot", dir, inDir };
+    if (files.includes(swf))                        return { type: "flash", swf };
+    return null;
+  }
+  // listing unavailable: fall back to checking for the .swf directly
+  const head = await fetch(CDN + swf.slice(1), { method: "HEAD" }).catch(() => null);
+  return head && head.ok ? { type: "flash", swf } : null;
+}
+
+async function runFlash(info) {
+  await loadScript("https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle");
+  const player = window.RufflePlayer.newest().createPlayer();
+  player.style.width = "100%"; player.style.height = "100%";
+  $("game").appendChild(player);
+  player.load(CDN + info.swf.slice(1));
+  done();
+}
+
+async function runUnity(info) {
+  const find = suf => info.inDir.find(f => f.endsWith(suf));
+  const loader = find(".loader.js"), data = find(".data"),
+        framework = find(".framework.js"), wasm = find(".wasm");
+  if (!data || !framework || !wasm)
+    return fail("Unity build is missing .data/.framework.js/.wasm (compressed .gz/.br builds won't work; export uncompressed).");
+  const url = f => CDN + f.slice(1);
+  await loadScript(url(loader));
+  const canvas = document.createElement("canvas");
+  $("game").appendChild(canvas);
+  await createUnityInstance(canvas, {
+    dataUrl: url(data), frameworkUrl: url(framework), codeUrl: url(wasm),
+    streamingAssetsUrl: CDN + info.dir.slice(1) + "StreamingAssets",
+    companyName: "Kilroy Club", productName: name, productVersion: "1.0"
+  }, progress);
+  done();
+}
+
+async function runGodot(info) {
+  const pck = info.inDir.find(f => f.endsWith(".pck"));
+  const wasm = info.inDir.find(f => f.endsWith(".wasm") && !f.includes(".side"));
+  const engine = info.inDir.find(f => f.endsWith(".js") &&
+                 !/worker|service|audio/i.test(f) && f.slice(0, -3) === wasm.slice(0, -5));
+  if (!pck || !wasm || !engine) return fail("Godot export is missing its .pck, .wasm or matching .js file.");
+  await loadScript(CDN + engine.slice(1));
+  const canvas = document.createElement("canvas");
+  $("game").appendChild(canvas);
+  const g = new Engine({
+    canvas, executable: CDN + wasm.slice(1, -5), mainPack: CDN + pck.slice(1),
+    canvasResizePolicy: 2
+  });
+  await g.startGame({
+    executable: CDN + wasm.slice(1, -5), mainPack: CDN + pck.slice(1),
+    onProgress: (cur, total) => total && progress(cur / total)
+  });
+  done();
+}
+
+(async () => {
+  if (!name) return fail("No game specified. Use ?game=name");
+  say("Looking up game…");
+  let info = await detect();
+  if (forced && info && info.type !== forced) console.warn("type override ignored: detected", info.type);
+  if (!info && forced === "flash") info = { type: "flash", swf: `/games/data/${name}.swf` };
+  if (!info) return fail(`Couldn't find "${name}" in games/data/.`);
+  document.title = name;
+  say(`Loading ${info.type} game…`);
+  try {
+    await ({ flash: runFlash, unity: runUnity, godot: runGodot })[info.type](info);
+  } catch (e) { fail(e.message); }
+})();
+</script>
+</body>
+</html>
