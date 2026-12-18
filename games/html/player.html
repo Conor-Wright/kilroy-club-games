@@ -19,13 +19,13 @@
 
 <script>
 /*
-  Usage:   player.html?game=riddleschool
-           player.html?game=mygodotgame&type=godot     (optional override)
+  Using it:
+  player.html?game=riddleschool
+  player.html?game=mygodotgame&type=godot     (optional override)
 
-  Expected repo layout (Conor-Wright/kilroy-club-games, branch main):
-    games/data/<name>.swf          -> Flash  (Ruffle)
-    games/data/<name>/ ...         -> Unity WebGL build (has *.loader.js, *.data, *.framework.js, *.wasm)
-                                      or Godot web export (has *.pck, *.js, *.wasm)
+ How the repo should be:
+    games/data/<name>.swf | it knows its flash
+    games/data/<name>/ ... | can either be a unity or godot
 */
 const REPO = "Conor-Wright/kilroy-club-games", BRANCH = "main";
 const CDN  = `https://cdn.jsdelivr.net/gh/${REPO}@${BRANCH}/`;
@@ -49,12 +49,12 @@ function loadScript(src) {
   });
 }
 
-// Work out what kind of game this is
+//figure out what game it is
 async function detect() {
   let files = [];
   try {
     const r = await fetch(LIST);
-    files = (await r.json()).files.map(f => f.name);   // e.g. "/games/data/x.swf"
+    files = (await r.json()).files.map(f => f.name);   //eg /games/data/x.swf
   } catch (e) { console.warn("jsDelivr listing failed", e); }
 
   const swf = `/games/data/${name}.swf`;
@@ -67,7 +67,7 @@ async function detect() {
     if (files.includes(swf))                        return { type: "flash", swf };
     return null;
   }
-  // listing unavailable: fall back to checking for the .swf directly
+  //fall back to swf
   const head = await fetch(CDN + swf.slice(1), { method: "HEAD" }).catch(() => null);
   return head && head.ok ? { type: "flash", swf } : null;
 }
